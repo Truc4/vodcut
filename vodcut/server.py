@@ -116,7 +116,7 @@ class App:
         clips = render.clips_of(self.media, project, (start, min(end, start + 20)))
         cues = self.cues(project) if project["subtitles"] else ()
         self.job.start("preview", self.preview_file, lambda progress, cancel: render.render(
-            self.media, clips, self.preview_file, self.store.folder, "quick", progress, cancel, 540, cues))
+            self.media, clips, project["layouts"], self.preview_file, self.store.folder, "quick", progress, cancel, 540, cues))
         return {}
 
     def cancel(self, body):

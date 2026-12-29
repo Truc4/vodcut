@@ -5,16 +5,30 @@
 <link rel="stylesheet" href="style.css">
 <main>
   <section id="viewer">
-    <div id="stage">
+    <div id="frame"><div id="stage">
       <video preload="auto" playsinline></video>
       <video preload="auto" playsinline></video>
-      <div id="cams"></div>
+      <div id="outlines"></div>
       <div id="subtitle"></div>
-      <div id="hint" hidden></div>
+      <div id="hint" hidden>
+        <span></span>
+        <button id="hint-all">Whole picture</button>
+        <button id="hint-remove">Remove</button>
+        <button id="hint-cancel">Cancel (Esc)</button>
+      </div>
       <div id="preview" hidden>
         <video controls></video>
         <button id="preview-close">Close preview (Esc)</button>
       </div>
+    </div></div>
+    <div class="bar" id="layouts">
+      <label title="What is where in the picture. Changing it applies from the playhead on, until the next change.">Layout from here on <select id="layout"></select></label>
+      <button id="layout-new" title="Another scene starts at the playhead">New</button>
+      <button id="layout-rename">Rename</button>
+      <button id="layout-delete">Delete</button>
+      <span class="name">Boxes</span>
+      <span class="bar" id="boxes"></span>
+      <label><input type="checkbox" id="show-boxes"> Show</label>
     </div>
     <div class="bar">
       <button id="play" title="Space">Play</button>
@@ -50,11 +64,9 @@
       </div>
       <div class="row" id="effects"></div>
       <div class="row">
-        <button data-do="preview" title="P">Preview with effects</button>
-        <span class="name">Webcam</span>
-        <select id="webcam"></select>
-        <button id="cam-redraw">Redraw</button>
-        <button id="cam-add">Add</button>
+        <label>Aim at <select id="aim"></select></label>
+        <button data-do="preview" title="Renders this part with its effects (P)">Preview</button>
+        <button id="whole" title="Then pick effects for all of it">Whole video</button>
       </div>
     </div>
     <button id="transcribe">Transcribe, for subtitles and picking words</button>
@@ -95,7 +107,7 @@
   </aside>
 
   <footer>
-    <canvas id="zoomed" title="Drag an edge to move it. Scroll to zoom, Shift+scroll to pan."></canvas>
+    <canvas id="zoomed" title="Drag an edge to move it, scene changes at the top and effects at the bottom. Scroll to zoom, Shift+scroll to pan."></canvas>
     <canvas id="overview" title="The whole VOD. Click to jump."></canvas>
   </footer>
 </main>

@@ -31,7 +31,10 @@ you see the result without rendering anything.
 - **Something is missing:** turn off *Skip cuts*, go there, and press `N` for a new section.
 - **Add an effect:** select a section, or drag over words in the transcript, and click a preset. The
   effect gets its own bar on the timeline, and its start and end adjust just like a section's.
-  `P` renders a quick preview. The first webcam effect asks you to draw a box around your webcam.
+  `P` renders a quick preview. *Whole video* applies an effect to everything.
+- **Layouts:** a layout says what is where in one of your stream's scenes. Draw boxes for the webcam,
+  the gameplay, chat, or anything else, and effects aim at them. When the scene changes, go to that
+  moment and pick or create another layout: it applies from there on, and effects use its boxes.
 - **Subtitles:** click *Transcribe*. Double-click a word to correct it. Tick *Burn in subtitles* to
   put them in the picture. The export also gets an `.srt` file either way.
 - **Cut by words:** select words and press `X`.
@@ -48,6 +51,20 @@ Handy options (`vodcut --help` lists them all):
 | `--proxy` | Preview with a small copy, if scrubbing is sluggish |
 | `--whisper turbo` | A better, slower speech-to-text model. `base` is faster than the default `small` |
 
+## Effects
+
+| Effect | What it does |
+|---|---|
+| Zoom | Moves smoothly to a box and stays there |
+| Punch-in | Cuts straight to a box |
+| Slight push-in | Creeps 6% closer over the whole effect, toward a box or the centre |
+| Alternating crop | Shows every second stretch 8% closer, so jump cuts look like a camera change. For the whole video |
+| Enlarge | Grows a box in place, over the rest. A corner webcam stays in its corner |
+| Soft focus | Gently blurs and dims everything except a box |
+
+The numbers are at the top of each file in `vodcut/effects/`. Moving effects (Zoom, Slight push-in,
+Soft focus) export noticeably slower than the rest.
+
 ## Writing an effect
 
 An effect is one Python file in `vodcut/effects/`, or in `.vodcut/effects/` in your home folder.
@@ -56,25 +73,35 @@ It shows up as a button after you reload the page, and later edits to it apply o
 ```python
 NAME = "Shake"
 
-def video(ctx):
+def screen(ctx):
     return (f"crop=iw-40:ih-40:20+20*sin({ctx.n()}*2):20+20*cos({ctx.n()}*3),"
             f"scale={ctx.width}:{ctx.height}")
 ```
 
-`video(ctx)` returns any [ffmpeg filter chain](https://ffmpeg.org/ffmpeg-filters.html), and
-`audio(ctx)` does the same for sound. Define either or both. `ctx` has:
+Define one or more of these:
 
-- `width`, `height`, `fps`
-- `frames`, `duration`: length of the whole effect
-- `n()`: the effect's frame number, as an ffmpeg expression. Use this to animate: if a cut falls
-  inside an effect, each side is rendered separately, and `n()` carries on where the last one stopped.
+- `camera(ctx, view)` returns the part of the picture to show. Start from `view`, so that effects
+  combine: `view.toward(rect, amount)` moves to a rectangle, `view.closer(1.1, ctx.pin(rect))` magnifies.
+- `video(ctx)` returns an [ffmpeg filter chain](https://ffmpeg.org/ffmpeg-filters.html) for the
+  original picture, before the camera. Boxes are in the right place here.
+- `screen(ctx)` is the same for the finished picture, after the camera but under the subtitles.
+- `audio(ctx)` is the same for sound.
+
+Set `BOX = "required"` if the effect has to aim at a box, or `"optional"` if it can. `ctx` has:
+
+- `width`, `height`, `fps`, and `frames` and `duration` for the length of the whole effect
+- `box`: the box it is aimed at, with `x`, `y`, `w`, `h` in pixels. `boxes` has all of them by name
+- `ease(seconds_in, seconds_out)`: an expression that goes softly from 0 to 1, and back at the end
+- `n()`: the effect's frame number, as an ffmpeg expression. If a cut or scene change falls inside an
+  effect, each side is rendered separately, and `n()` and `ease()` carry on where the last one stopped
 - `elapsed`: the same as a plain number, at the start of this piece
-- `webcam`: the webcam's `x`, `y`, `w`, `h` in pixels, if the file sets `NEEDS_WEBCAM = True`
-- `framing(rect)`: the area to zoom to so that `rect` fills the screen
+- `cut`: how many cuts come before this piece
+- `framing(rect)`: the video-shaped area to show so that `rect` fills the screen
+- `pin(rect)`: the spot to magnify around so that `rect` stays visible
 - `label()`: a unique name such as `[tmp0]`, for chains that split and overlay
 
-An effect can't change the length of the video. [webcam_zoom.py](vodcut/effects/webcam_zoom.py) is a
-complete example.
+An effect can't change the length of the video. [zoom.py](vodcut/effects/zoom.py) and
+[enlarge.py](vodcut/effects/enlarge.py) are complete examples.
 
 ## Good to know
 

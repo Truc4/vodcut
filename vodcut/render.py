@@ -33,7 +33,7 @@ QUICK = ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "24"]
 class Applied:
     """One effect, as seen by one clip."""
     preset: str
-    webcam: list | None
+    box: str | None
     elapsed: int
     total: int
 
@@ -44,6 +44,8 @@ class Clip:
     first: int
     frames: int
     effects: list[Applied]
+    layout: str
+    cut: int                # how many cuts come before it in the finished video
     fade_in: bool = True    # False where it continues straight from the clip before
     fade_out: bool = True
 
@@ -69,27 +71,28 @@ def kept_frames(media: Media, project: dict) -> list[tuple[int, int]]:
 
 
 def clips_of(media: Media, project: dict, only: tuple[float, float] | None = None) -> list[Clip]:
-    """Split what is kept wherever an effect starts or stops. only=(start, end) limits it to a range."""
-    webcams = project["webcams"]
-    fallback = next(iter(webcams.values()), None)
-    runs = kept_frames(media, project)
+    """Split what is kept wherever an effect or scene starts or stops. only=(start, end) limits it to a range."""
+    runs = list(enumerate(kept_frames(media, project)))
+    scenes = [(round(s["start"] * media.fps), s["layout"]) for s in project["scenes"]]
     spans = []
     for e in project["effects"]:
         first, end = round(e["start"] * media.fps), round(e["end"] * media.fps)
-        inside = [(max(a, first), min(b, end)) for a, b in runs if a < end and first < b]
+        inside = [(max(a, first), min(b, end)) for _, (a, b) in runs if a < end and first < b]
         spans.append((first, end, inside, e))
     if only:
         first, end = (round(t * media.fps) for t in only)
-        runs = [(max(a, first), min(b, end)) for a, b in runs if a < end and first < b]
+        runs = [(cut, (max(a, first), min(b, end))) for cut, (a, b) in runs if a < end and first < b]
     clips = []
-    for a, b in runs:
-        marks = sorted({a, b, *(m for first, end, _, _ in spans for m in (first, end) if a < m < b)})
+    changes = {m for first, end, _, _ in spans for m in (first, end)} | {first for first, _ in scenes}
+    for cut, (a, b) in runs:
+        marks = sorted({a, b, *(m for m in changes if a < m < b)})
         for x, y in zip(marks, marks[1:]):
             applied = [
-                Applied(e["preset"], webcams.get(e["webcam"], fallback),
+                Applied(e["preset"], e["box"],
                         sum(min(q, x) - p for p, q in inside if p < x), sum(q - p for p, q in inside))
                 for first, end, inside, e in spans if first <= x < end]
-            clips.append(Clip(x, y - x, applied, x == a, y == b))
+            layout = [name for first, name in scenes if first <= x][-1]
+            clips.append(Clip(x, y - x, applied, layout, cut, x == a, y == b))
     return clips
 
 
@@ -106,30 +109,40 @@ def subtitles_in_output(cues, runs, fps):
     return result
 
 
-def _chains(media: Media, clip: Clip, presets: dict) -> tuple[list[str], list[str]]:
+def _chains(media: Media, clip: Clip, presets: dict, layouts: dict) -> tuple[list[str], list[str]]:
+    """The ffmpeg filters for a clip's picture and sound."""
     w, h = media.width, media.height
-    video, audio = [], []
+    boxes = {name: effects.Rect(r[0] * w, r[1] * h, r[2] * w, r[3] * h) for name, r in layouts[clip.layout].items()}
+    video, screen, audio, view = [], [], [], effects.View(0, 0, w, h)
     for a in clip.effects:
         preset = presets.get(a.preset)
         if preset is None:
             raise MediaError(f"There is no working effect called '{a.preset}'.")
-        webcam = effects.Rect(a.webcam[0] * w, a.webcam[1] * h, a.webcam[2] * w, a.webcam[3] * h) if a.webcam else None
-        if getattr(preset, "NEEDS_WEBCAM", False) and webcam is None:
-            raise MediaError(f"The effect '{a.preset}' needs a webcam position. Draw one first.")
-        context = effects.Context(w, h, media.fps, a.total, a.elapsed, webcam)
-        for kind, chains in (("video", video), ("audio", audio)):
-            if hasattr(preset, kind):
-                try:
-                    chain = getattr(preset, kind)(context)
-                except Exception as error:
-                    raise MediaError(f"The effect '{a.preset}' crashed: {type(error).__name__}: {error}")
-                if chain:
+        name = effects.name_of(a.preset, preset)
+        wants = getattr(preset, "BOX", None)
+        box = boxes.get(a.box) if wants else None
+        if wants == "required" and box is None:
+            seconds = int(clip.first / media.fps)
+            raise MediaError(
+                f"{name} at {seconds // 3600}:{seconds // 60 % 60:02}:{seconds % 60:02} aims at the "
+                f"'{a.box}' box, but the layout '{clip.layout}' has none. Draw it, or aim at something else.")
+        context = effects.Context(w, h, media.fps, a.total, a.elapsed, boxes, box, clip.cut)
+        try:
+            for kind, chains in (("video", video), ("screen", screen), ("audio", audio)):
+                if hasattr(preset, kind) and (chain := getattr(preset, kind)(context)):
                     chains.append(chain)
-    return video, audio
+            if hasattr(preset, "camera"):
+                view = preset.camera(context, view) or view
+                if not isinstance(view, effects.View):
+                    raise TypeError("camera() must return a view")
+        except Exception as error:
+            raise MediaError(f"The effect {name} crashed: {type(error).__name__}: {error}")
+    # Boxes are places in the original picture, so what uses them comes before the camera moves.
+    return [*video, *view.filters(w, h), *screen], audio
 
 
-def render_clip(media, clip, presets, encoder, video_file, audio_file, on_frame=None, cancel=None, height=None, cues=()):
-    video, audio = _chains(media, clip, presets)
+def render_clip(media, clip, presets, layouts, encoder, video_file, audio_file, on_frame=None, cancel=None, height=None, cues=()):
+    video, audio = _chains(media, clip, presets, layouts)
     fps = media.fps
     seconds = float(clip.frames / fps)
     # Aim a quarter frame before the first picture, wherever this file's pictures sit between
@@ -194,7 +207,7 @@ def _joined_audio(clips, files, fps):
         yield samples.tobytes()
 
 
-def render(media: Media, clips: list[Clip], target: Path, work_folder: Path, encoder="x264",
+def render(media: Media, clips: list[Clip], layouts: dict, target: Path, work_folder: Path, encoder="x264",
            on_progress=None, cancel=None, height=None, cues=()):
     """Render clips to target. encoder is a key of ENCODERS, or "quick" for previews.
     cues are subtitles to burn in, in source time."""
@@ -205,7 +218,7 @@ def render(media: Media, clips: list[Clip], target: Path, work_folder: Path, enc
                          "Install a full build, or turn off burned-in subtitles.")
     presets, _ = effects.load()
     for clip in clips:  # fail on a broken effect now, not an hour in
-        _chains(media, clip, presets)
+        _chains(media, clip, presets, layouts)
     encoder_args = QUICK if encoder == "quick" else ENCODERS[encoder]
     cancel = cancel or threading.Event()
     total, done, lock = sum(c.frames for c in clips), {}, threading.Lock()
@@ -224,7 +237,7 @@ def render(media: Media, clips: list[Clip], target: Path, work_folder: Path, enc
         def work(i):
             if cancel.is_set():
                 raise Cancelled()
-            render_clip(media, clips[i], presets, encoder_args, videos[i], audios[i],
+            render_clip(media, clips[i], presets, layouts, encoder_args, videos[i], audios[i],
                         lambda n: report(i, n), cancel, height, cues)
             report(i, clips[i].frames)
 
@@ -260,7 +273,7 @@ def render(media: Media, clips: list[Clip], target: Path, work_folder: Path, enc
 
 def export(media, project, cues, target: Path, work_folder, encoder, progress=None, cancel=None):
     """The finished video, plus an .srt next to it if there is a transcript."""
-    render(media, clips_of(media, project), target, work_folder, encoder, progress, cancel,
+    render(media, clips_of(media, project), project["layouts"], target, work_folder, encoder, progress, cancel,
            cues=cues if project["subtitles"] else ())
     if cues:
         lines = subtitles_in_output(cues, kept_frames(media, project), media.fps)

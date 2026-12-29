@@ -43,12 +43,12 @@ def audio(path):
     return np.frombuffer(raw, np.int16).astype(float)
 
 
-def make_project(sections, webcams=None, **more):
-    return {"webcams": webcams or {}, "sections": project.new_sections(sections), **more}
+def make_project(sections, boxes=None, **more):
+    return {"layouts": {"Main": boxes or {}}, "sections": project.new_sections(sections), **more}
 
 
-def effect(name, start, end):
-    return {"preset": name, "start": start, "end": end, "webcam": None}
+def effect(name, start, end, box="webcam"):
+    return {"preset": name, "start": start, "end": end, "box": box}
 
 
 @pytest.mark.parametrize("fps,name", [(Fraction(60), "s.mp4"), (Fraction(30000, 1001), "s.mp4"), (Fraction(60), "s.ts")])
@@ -61,7 +61,7 @@ def test_export_is_frame_exact_and_in_sync(tmp_path, fps, name):
     p = project.check(make_project(spans), source.duration)
     clips = render.clips_of(source, p)
     out = tmp_path / "out.mp4"
-    render.render(source, clips, out, tmp_path)
+    render.render(source, clips, p["layouts"], out, tmp_path)
 
     expected = np.concatenate([np.arange(c.first, c.first + c.frames) for c in clips])
     got = frame_numbers(out)
@@ -97,28 +97,30 @@ def test_effects_render_and_reach_the_webcam(tmp_path):
     ffmpeg("-f", "lavfi", "-i", "color=blue:s=640x360:r=30:d=3,drawbox=x=480:y=240:w=160:h=90:c=red:t=fill",
            "-f", "lavfi", "-i", "sine=d=3", "-pix_fmt", "yuv420p", path)
     source = media_module.probe(path)
-    webcams = {"cam": [.75, 2 / 3, .25, .25]}
+    boxes = {"webcam": [.75, 2 / 3, .25, .25]}
 
     def red(name):
-        p = make_project([(0, 2)], webcams, effects=[effect(name, 0, 2)])
+        p = make_project([(0, 2)], boxes, effects=[effect(name, 0, 2)])
         out = tmp_path / f"{name}.mp4"
-        render.render(source, render.clips_of(source, project.check(p, source.duration)), out, tmp_path)
+        p = project.check(p, source.duration)
+        render.render(source, render.clips_of(source, p), p["layouts"], out, tmp_path)
         raw = ffmpeg("-i", out, "-pix_fmt", "rgb24", "-f", "rawvideo", "-", capture_output=True).stdout
         pictures = np.frombuffer(raw, np.uint8).reshape(-1, 360, 640, 3)
         assert len(pictures) == 60
         return (pictures[..., 0] > 128).mean((1, 2))
 
-    zoom, punch = red("webcam_zoom"), red("webcam_punch")
+    zoom, punch = red("zoom"), red("punch_in")
     assert zoom[0] == pytest.approx(1 / 16, abs=.01)
     assert zoom[-1] > .97 and (np.diff(zoom[:18]) > -.002).all()
     assert (punch > .97).all()
 
 
-def test_missing_webcam_is_a_readable_error(tmp_path):
+def test_missing_box_is_a_readable_error(tmp_path):
     source = media_module.probe(make_source(tmp_path, Fraction(30), 60))
-    p = make_project([(0, 1)], effects=[effect("webcam_zoom", 0, 1)])
-    with pytest.raises(media_module.MediaError, match="needs a webcam"):
-        render.render(source, render.clips_of(source, project.check(p, 2)), tmp_path / "o.mp4", tmp_path)
+    p = make_project([(0, 1)], effects=[effect("zoom", 0, 1)])
+    p = project.check(p, 2)
+    with pytest.raises(media_module.MediaError, match="Zoom at 0:00:00 aims at the 'webcam' box, but the layout 'Main'"):
+        render.render(source, render.clips_of(source, p), p["layouts"], tmp_path / "o.mp4", tmp_path)
 
 
 def test_personal_effects_and_broken_files(tmp_path, monkeypatch):
@@ -126,7 +128,7 @@ def test_personal_effects_and_broken_files(tmp_path, monkeypatch):
     (tmp_path / "mine.py").write_text("NAME='Mine'\ndef video(ctx): return 'hflip'")
     (tmp_path / "broken.py").write_text("def video(ctx) return")
     found = effects.describe()
-    assert {"id": "mine", "name": "Mine", "needsWebcam": False} in found["effects"]
+    assert {"id": "mine", "name": "Mine", "box": None} in found["effects"]
     assert len(found["problems"]) == 1 and "broken.py" in found["problems"][0]
 
 
@@ -187,8 +189,9 @@ def test_effect_boundary_is_inaudible(tmp_path):
     ffmpeg("-f", "lavfi", "-i", "testsrc=s=320x180:r=30:d=3", "-f", "lavfi", "-i", "sine=300:d=3,volume=4",
            "-pix_fmt", "yuv420p", "-ar", 44100, path)
     source = media_module.probe(path)
-    p = make_project([(.5, 2.5)], {"cam": [0, 0, .5, .5]}, effects=[effect("webcam_punch", 1.2, 1.7)])
-    render.render(source, render.clips_of(source, project.check(p, 3)), tmp_path / "o.mp4", tmp_path)
+    p = make_project([(.5, 2.5)], {"webcam": [0, 0, .5, .5]}, effects=[effect("punch_in", 1.2, 1.7)])
+    p = project.check(p, 3)
+    render.render(source, render.clips_of(source, p), p["layouts"], tmp_path / "o.mp4", tmp_path)
     sound = audio(tmp_path / "o.mp4")[2000:-3000]
     jumps = np.abs(np.diff(sound, 2))
     assert jumps.max() < 2 * np.percentile(jumps, 99)
@@ -211,7 +214,7 @@ def test_subtitles_are_burned_in_and_not_zoomed(tmp_path):
     path = tmp_path / "plain.mp4"
     ffmpeg("-f", "lavfi", "-i", "color=navy:s=640x360:r=30:d=4", "-f", "lavfi", "-i", "sine=d=4", "-pix_fmt", "yuv420p", path)
     source = media_module.probe(path)
-    p = project.check(make_project([(0, 4)], {"c": [0, 0, .3, .3]}, subtitles=True, effects=[effect("webcam_punch", 1.5, 3)]), 4)
+    p = project.check(make_project([(0, 4)], {"webcam": [0, 0, .3, .3]}, subtitles=True, effects=[effect("punch_in", 1.5, 3)]), 4)
     out = tmp_path / "o.mp4"
     render.export(source, p, transcript.cues(WORDS, {}, [(0, 4)]), out, tmp_path, "x264")
     raw = ffmpeg("-i", out, "-pix_fmt", "gray", "-f", "rawvideo", "-", capture_output=True).stdout
@@ -223,3 +226,64 @@ def test_subtitles_are_burned_in_and_not_zoomed(tmp_path):
 
 def test_speech_is_chunked_at_pauses():
     assert transcript.chunks([(0, 50), (60, 110), (115, 130), (200, 500)]) == [[0, 110], [115, 130], [200, 500]]
+
+
+def test_scenes_choose_the_boxes(tmp_path):
+    raw = make_project([(0, 2), (3, 6)], effects=[effect("punch_in", 1, 5)])
+    raw["layouts"] = {"Game": {"webcam": [0, 0, .2, .2]}, "Chat": {"webcam": [.5, .5, .5, .5]}}
+    raw["scenes"] = [{"start": 4, "layout": "Chat"}]
+    p = project.check(raw, 100)
+    assert p["scenes"] == [{"start": 0, "layout": "Game"}, {"start": 4, "layout": "Chat"}]
+    media = fake_media(tmp_path)
+    clips = render.clips_of(media, p)
+    assert [(c.first, c.frames, c.layout, c.cut, len(c.effects)) for c in clips] == [
+        (0, 30, "Game", 0, 0), (30, 30, "Game", 0, 1), (90, 30, "Game", 1, 1), (120, 30, "Chat", 1, 1), (150, 30, "Chat", 1, 0)]
+    presets, _ = effects.load()
+    crop = [render._chains(media, c, presets, p["layouts"])[0] for c in clips]
+    assert crop[0] == [] and crop[2][0].startswith("crop=128:72:0:0") and crop[3][0].startswith("crop=320:180:320:180")
+
+
+def test_projects_from_before_layouts_still_open():
+    old = {"webcams": {"Webcam 1": [0, 0, .2, .2], "Webcam 2": [.5, .5, .5, .5]}, "sections": project.new_sections([(0, 9)]),
+           "effects": [{"preset": "webcam_zoom", "start": 1, "end": 2, "webcam": None},
+                       {"preset": "webcam_punch", "start": 4, "end": 5, "webcam": "Webcam 2"}]}
+    p = project.check(old, 10)
+    assert [(s["start"], s["layout"]) for s in p["scenes"]] == [(0, "Webcam 1"), (4, "Webcam 2"), (5, "Webcam 1")]
+    assert [(e["preset"], e["box"]) for e in p["effects"]] == [("zoom", "webcam"), ("punch_in", "webcam")]
+    assert project.check(p, 10) == p
+
+
+def test_camera_moves_combine(tmp_path):
+    """A punch-in during an alternating crop still lands exactly on its box."""
+    media, presets = fake_media(tmp_path), effects.load()[0]
+    boxes = {"webcam": [.75, .75, .25, .25]}
+    p = project.check(make_project([(0, 1), (2, 3), (4, 5)], boxes, effects=[
+        effect("alternating_crop", 0, 100, None), effect("punch_in", 2.5, 3)]), 100)
+    crop = [render._chains(media, c, presets, p["layouts"])[0] for c in render.clips_of(media, p)]
+    # the webcam is in the bottom right corner, so that is the corner which stays put
+    assert crop == [[], ["crop=593:333:47:27:exact=1,scale=640:360:flags=lanczos"],
+                    ["crop=160:90:480:270:exact=1,scale=640:360:flags=lanczos"], []]
+
+
+@pytest.mark.parametrize("name", ["push_in", "enlarge", "soft_focus"])
+def test_subtle_effects(tmp_path, name):
+    path = tmp_path / "s.mp4"
+    ffmpeg("-f", "lavfi", "-i", "mandelbrot=s=640x360:r=30:end_scale=3:end_pts=1", "-f", "lavfi", "-i", "sine=d=3",
+           "-t", 3, "-pix_fmt", "yuv420p", "-crf", 12, path)
+    source = media_module.probe(path)
+    pictures = {}
+    for used in ([], [effect(name, 0, 3)]):
+        # the cut in the middle checks that the animation carries on across it
+        p = project.check(make_project([(0, 1), (1.5, 3)], {"webcam": [.7, .7, .3, .3]}, effects=used), 3)
+        render.render(source, render.clips_of(source, p), p["layouts"], tmp_path / "o.mp4", tmp_path)
+        raw = ffmpeg("-i", tmp_path / "o.mp4", "-pix_fmt", "gray", "-f", "rawvideo", "-", capture_output=True).stdout
+        pictures[bool(used)] = np.frombuffer(raw, np.uint8).reshape(-1, 360, 640).astype(float)
+    plain, changed = pictures[False], pictures[True]
+    assert len(plain) == len(changed) == 75
+    difference = np.abs(plain - changed).mean((1, 2))
+    assert difference[0] < 1.5 and difference[40] > 2 * difference[0]
+    if name == "soft_focus":
+        inside = np.s_[:, 262:350, 458:630]
+        assert np.abs(plain[inside] - changed[inside]).mean() < 2
+    if name != "push_in":  # these ease back out
+        assert difference[-1] < 1.5

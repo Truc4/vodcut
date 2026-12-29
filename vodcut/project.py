@@ -1,4 +1,4 @@
-"""The saved edit: which sections to keep, the effects, and where the webcam is.
+"""The saved edit: which sections to keep, the effects, and what is where in the picture.
 
 Lives in "<video name>.vodcut/" next to the video, with the caches that belong to it.
 """
@@ -38,16 +38,47 @@ def check_settings(raw: dict) -> dict:
     return {k: _number(raw.get(k, speech.DEFAULTS[k]), *limits[k], k) for k in speech.DEFAULTS}
 
 
+def _rect(rect, what):
+    if len(rect) != 4:
+        raise ValueError(f"{what} must be [x, y, width, height]")
+    x, y, w, h = (_number(v, 0, 1, what) for v in rect)
+    if w < 0.01 or h < 0.01 or x + w > 1.001 or y + h > 1.001:
+        raise ValueError(f"{what} doesn't fit in the picture")
+    return [x, y, w, h]
+
+
+def _from_webcams(raw: dict) -> dict:
+    """Projects saved before layouts existed had a list of webcams, chosen per effect."""
+    webcams = raw["webcams"]
+    main = next(iter(webcams), None)
+    scenes, used = [], []
+    for e in raw.get("effects", []):
+        if e.get("webcam") in webcams and e["webcam"] != main:
+            scenes += [{"start": e["start"], "layout": e["webcam"]}, {"start": e["end"], "layout": main}]
+        renamed = {"webcam_zoom": "zoom", "webcam_punch": "punch_in"}.get(e["preset"], e["preset"])
+        used.append({"preset": renamed, "start": e["start"], "end": e["end"], "box": "webcam"})
+    layouts = {name: {"webcam": rect} for name, rect in webcams.items()}
+    return {**{k: v for k, v in raw.items() if k != "webcams"}, "layouts": layouts, "scenes": scenes, "effects": used}
+
+
 def check(raw: dict, duration: float) -> dict:
     """Validate a project and return a clean copy. Raises ValueError."""
-    webcams = {}
-    for name, rect in raw.get("webcams", {}).items():
-        if len(rect) != 4:
-            raise ValueError("a webcam is [x, y, width, height]")
-        x, y, w, h = (_number(v, 0, 1, "webcam position") for v in rect)
-        if w < 0.01 or h < 0.01 or x + w > 1.001 or y + h > 1.001:
-            raise ValueError(f"{name} doesn't fit in the picture")
-        webcams[str(name)] = [x, y, w, h]
+    if "webcams" in raw:
+        raw = _from_webcams(raw)
+    layouts = {str(name): {str(box): _rect(rect, f"the {box} box") for box, rect in boxes.items()}
+               for name, boxes in raw.get("layouts", {}).items()} or {"Main": {}}
+    # Each scene lasts until the next one starts, and the first starts the video.
+    scenes = []
+    for s in sorted(raw.get("scenes", []), key=lambda s: s["start"]):
+        if s["layout"] not in layouts:
+            raise ValueError(f"there is no layout called {s['layout']}")
+        start = _number(s["start"], 0, duration + 0.1, "scene start")
+        if scenes and scenes[-1]["start"] == start:
+            scenes.pop()
+        if not scenes or scenes[-1]["layout"] != s["layout"]:
+            scenes.append({"start": start, "layout": s["layout"]})
+    if not scenes or scenes[0]["start"] > 0:
+        scenes.insert(0, {"start": 0.0, "layout": next(iter(layouts))})
     sections = []
     for s in raw["sections"]:
         start = _number(s["start"], 0, duration + 0.1, "section start")
@@ -66,13 +97,12 @@ def check(raw: dict, duration: float) -> dict:
         end = _number(e["end"], 0, duration + 0.1, "effect end")
         if end <= start:
             raise ValueError(f"effect at {start:.2f}s ends before it starts")
-        webcam = e.get("webcam")
-        used.append({"preset": str(e["preset"]), "start": start, "end": end,
-                     "webcam": webcam if webcam in webcams else None})
+        box = e.get("box")
+        used.append({"preset": str(e["preset"]), "start": start, "end": end, "box": str(box) if box else None})
     used.sort(key=lambda e: e["start"])
     corrections = {str(int(k)): str(v) for k, v in raw.get("corrections", {}).items()}
     return {"version": 1, "settings": check_settings(raw.get("settings", {})),
-            "webcams": webcams, "sections": sections, "effects": used,
+            "layouts": layouts, "scenes": scenes, "sections": sections, "effects": used,
             "subtitles": bool(raw.get("subtitles", False)), "corrections": corrections}
 
 

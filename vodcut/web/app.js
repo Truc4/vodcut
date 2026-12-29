@@ -7,6 +7,7 @@ let info, peaks, project;
 let sel = null; // the selected section or effect, one of the objects in project
 let words = null, cues = []; // transcript, and subtitles in source time
 let picked = null; // selected words, as [first, last] numbers
+let whole = false; // the whole video is selected
 let undoStack = [], redoStack = [];
 
 // ---------- talking to the server ----------
@@ -114,7 +115,7 @@ function moveEdge(s, edge, to) {
   // An effect that covers the section up to this edge keeps doing so.
   for (const e of project.effects) {
     const other = edge === "start" ? s.end - e.start : e.end - s.start;
-    if (Math.abs(e[edge] - old) < 0.001 && other > MIN &&
+    if (!isWhole(e) && Math.abs(e[edge] - old) < 0.001 && other > MIN &&
         (edge === "start" ? e.end - s.start : s.end - e.start) >= MIN) e[edge] = s[edge];
   }
 }
@@ -172,8 +173,10 @@ const actions = {
 /** Where a preset button would put its effect. */
 function target() {
   if (picked) return [words[picked[0]].start, words[picked[1]].end];
+  if (whole) return [0, info.duration];
   return sel ? [sel.start, sel.end] : null;
 }
+const isWhole = (e) => e.start < 0.01 && e.end > info.duration - 0.01;
 function effectAt(id) {
   if (isEffect(sel)) return sel.preset === id ? sel : undefined;
   const range = target();
@@ -184,22 +187,172 @@ function effectAt(id) {
 function toggleEffect(preset) {
   const range = target(), existing = effectAt(preset.id), chosen = sel, fromWords = !!picked;
   if (!range) return;
-  const apply = (webcam) => {
+  const box = isEffect(chosen) ? chosen.box ?? aim : preset.box === "required" ? aim : null;
+  const apply = () => {
     if (existing) {
       project.effects = project.effects.filter((e) => e !== existing);
       if (sel === existing) sel = null;
     } else if (isEffect(chosen)) {
       chosen.preset = preset.id;
+      chosen.box = preset.box ? chosen.box ?? (preset.box === "required" ? aim : null) : null;
     } else {
-      const added = { preset: preset.id, start: range[0], end: range[1], webcam };
+      const added = { preset: preset.id, start: range[0], end: range[1], box };
       project.effects.push(added);
       if (fromWords) { pick(null); sel = added; } // ready to have its start and end adjusted
     }
   };
-  if (preset.needsWebcam && !existing && !Object.keys(project.webcams).length) return drawWebcam("Webcam 1", () => apply("Webcam 1"));
-  edit(() => apply(lastWebcam in project.webcams ? lastWebcam : Object.keys(project.webcams)[0] ?? null));
+  const layout = layoutAt(range[0]);
+  if (preset.box === "required" && !existing && !project.layouts[layout][box]) return drawBox(layout, box, apply);
+  edit(apply);
 }
-let lastWebcam = null;
+
+// ---------- layouts ----------
+// A layout says what is where in one of the stream's scenes. project.scenes says
+// which layout applies from when on; the first scene always starts at 0.
+
+let aim = "webcam"; // the box new effects are aimed at
+const sceneAt = (t) => project.scenes.findLast((s) => s.start <= t + 0.001) ?? project.scenes[0];
+const layoutAt = (t) => sceneAt(t).layout;
+const boxNames = () => [...new Set(["webcam", "gameplay", "chat", ...Object.values(project.layouts).flatMap(Object.keys)])];
+
+/** Drop scene changes that change nothing. */
+function tidyScenes() {
+  project.scenes.sort((a, b) => a.start - b.start);
+  project.scenes = project.scenes.filter((s, i, all) => !i || s.layout !== all[i - 1].layout);
+}
+
+/** Use a layout from t until the next scene change. */
+function setLayout(t, name) {
+  const scene = sceneAt(t);
+  if (t - scene.start < 0.1) scene.layout = name;
+  else project.scenes.push({ start: t, layout: name });
+  tidyScenes();
+}
+
+function askName(question, suggestion, taken) {
+  const name = prompt(question, suggestion)?.trim();
+  if (!name) return null;
+  if (taken.includes(name)) { say(`There already is one called ${name}.`, { error: true }); return null; }
+  return name;
+}
+
+function newLayout() {
+  const name = askName("Name of this scene, for example Just Chatting. It will apply from the playhead on.", "", Object.keys(project.layouts));
+  if (name) edit(() => { project.layouts[name] = {}; setLayout(now(), name); });
+}
+function renameLayout() {
+  const old = layoutAt(now()), name = askName("New name", old, Object.keys(project.layouts).filter((n) => n !== old));
+  if (!name || name === old) return;
+  edit(() => {
+    project.layouts = Object.fromEntries(Object.entries(project.layouts).map(([k, v]) => [k === old ? name : k, v]));
+    for (const s of project.scenes) if (s.layout === old) s.layout = name;
+  });
+}
+function deleteLayout() {
+  const old = layoutAt(now());
+  edit(() => {
+    delete project.layouts[old];
+    // What used it falls back to the scene before it.
+    project.scenes = project.scenes.filter((s) => s.layout !== old);
+    if (project.scenes[0]?.start !== 0) project.scenes.unshift({ start: 0, layout: project.scenes[0]?.layout ?? Object.keys(project.layouts)[0] });
+    tidyScenes();
+  });
+}
+
+let shownLayout = null;
+function renderLayout() {
+  const name = shownLayout = layoutAt(now()), boxes = project.layouts[name];
+  $("#layout").replaceChildren(...Object.keys(project.layouts).map((n) => new Option(n, n)));
+  $("#layout").value = name;
+  $("#layout-delete").disabled = Object.keys(project.layouts).length < 2;
+  $("#boxes").replaceChildren(...boxNames().map((box) => {
+    const button = document.createElement("button");
+    button.textContent = box;
+    button.classList.toggle("on", box in boxes);
+    button.title = box in boxes ? "Draw again or remove" : "Draw";
+    button.onclick = () => drawBox(name, box);
+    return button;
+  }));
+  const more = document.createElement("button");
+  more.textContent = "Other…";
+  more.onclick = () => { const box = askName("What will you draw a box around? For example: minimap", "", boxNames()); if (box) drawBox(name, box); };
+  $("#boxes").append(more);
+
+  // What effects aim at
+  const preset = isEffect(sel) && info.effects.find((e) => e.id === sel.preset);
+  $("#aim").replaceChildren(...boxNames().map((n) => new Option(n, n)));
+  if (preset?.box === "optional") $("#aim").prepend(new Option("the centre", ""));
+  $("#aim").value = preset?.box ? sel.box ?? "" : aim;
+  $("#aim").disabled = !!preset && !preset.box;
+  showBoxes();
+}
+
+/** Outline the boxes of the scene at the playhead: all of them if asked, else what the selected effect aims at. */
+function showBoxes() {
+  if (stopDrawing) return;
+  const boxes = Object.entries(project.layouts[layoutAt(now())]);
+  $("#outlines").replaceChildren(...boxes
+    .filter(([name]) => $("#show-boxes").checked || (isEffect(sel) && sel.box === name))
+    .map(([name, rect]) => outline(rect, name)));
+}
+function outline([x, y, w, h], name) {
+  const div = document.createElement("div");
+  Object.assign(div.style, { left: x * 100 + "%", top: y * 100 + "%", width: w * 100 + "%", height: h * 100 + "%" });
+  div.dataset.name = name;
+  return div;
+}
+
+let stopDrawing = null;
+/** Let the user drag a box on the picture. `also` becomes part of the same undo step. */
+function drawBox(layout, name, also) {
+  stopDrawing?.();
+  setPlaying(false);
+  const stage = $("#stage"), old = project.layouts[layout][name];
+  $("#hint span").textContent = `Drag a box around: ${name} (in layout ${layout})`;
+  $("#hint").hidden = false;
+  $("#hint-remove").hidden = !old;
+  stage.classList.add("drawing");
+  $("#outlines").replaceChildren(...(old ? [outline(old, name)] : []));
+  let from = null, rect = null;
+  const at = (e) => {
+    const r = stage.getBoundingClientRect();
+    return [clamp((e.clientX - r.left) / r.width, 0, 1), clamp((e.clientY - r.top) / r.height, 0, 1)];
+  };
+  const finish = (result) => {
+    stopDrawing();
+    edit(() => {
+      if (result) project.layouts[layout][name] = result; else delete project.layouts[layout][name];
+      also?.();
+    });
+  };
+  stage.onpointerdown = (e) => {
+    if (e.target.closest("#hint")) return;
+    from = at(e);
+    rect = null;
+    stage.setPointerCapture(e.pointerId);
+    e.preventDefault();
+  };
+  stage.onpointermove = (e) => {
+    if (!from) return;
+    const [x, y] = at(e);
+    rect = [Math.min(x, from[0]), Math.min(y, from[1]), Math.abs(x - from[0]), Math.abs(y - from[1])];
+    $("#outlines").replaceChildren(outline(rect, name));
+  };
+  stage.onpointerup = () => {
+    from = null;
+    if (rect && rect[2] > 0.02 && rect[3] > 0.02) finish(rect);
+  };
+  $("#hint-all").onclick = () => finish([0, 0, 1, 1]);
+  $("#hint-remove").onclick = () => finish(null);
+  $("#hint-cancel").onclick = () => stopDrawing();
+  stopDrawing = () => {
+    stage.onpointerdown = stage.onpointermove = stage.onpointerup = null;
+    stage.classList.remove("drawing");
+    $("#hint").hidden = true;
+    stopDrawing = null;
+    showBoxes();
+  };
+}
 
 // ---------- words ----------
 
@@ -224,6 +377,7 @@ function pick(range) {
 function pickWords(a, b) {
   $("#list .sel")?.classList.remove("sel");
   sel = null;
+  whole = false;
   pick([Math.min(a, b), Math.max(a, b)]);
   renderEditor();
   paint();
@@ -363,7 +517,7 @@ function tick() {
   // Sections are sorted. While a seek is still going, t is already the target.
   const list = kept();
   const here = list.find((s) => t >= s.start - 0.03 && t < s.end - 0.01);
-  if (here && !stopTimer && !picked && !isEffect(sel) && here !== sel) select(here);
+  if (here && !stopTimer && !picked && !whole && !isEffect(sel) && here !== sel) select(here);
   if (skip) {
     const next = list.find((s) => s.start > (here ? here.start : t));
     if (here) {
@@ -421,6 +575,7 @@ let keptTotal = 0;
 function show(t = now()) {
   $("#time").textContent = `${clock(t)} / ${clock(info.duration, 0)}, result ${clock(keptTotal, 0)}`;
   showSubtitle(t);
+  if (layoutAt(t) !== shownLayout) renderLayout();
 }
 
 function changed() {
@@ -433,7 +588,7 @@ const presetName = (id) => info.effects.find((e) => e.id === id)?.name ?? id + "
 let rows = new Map(); // list rows that can be used again, by what they show
 
 function row(s) {
-  const inside = project.effects.map((e, i) => [e, i]).filter(([e]) => e.start < s.end && e.end > s.start);
+  const inside = project.effects.map((e, i) => [e, i]).filter(([e]) => !isWhole(e) && e.start < s.end && e.end > s.start);
   const a = words ? firstWord(s.start) : 0, b = words ? firstWord(s.end) : 0;
   const fixed = [];
   for (let i = a; i < b; i++) if (i in project.corrections) fixed.push(i, project.corrections[i]);
@@ -504,6 +659,7 @@ function reveal(s) {
 
 function select(s) {
   pick(null);
+  whole = false;
   sel = s;
   renderSelection();
 }
@@ -526,7 +682,8 @@ function renderEditor() {
     picked ? `${count} word${count > 1 ? "s" : ""} selected` :
     isEffect(sel) ? `Effect: ${presetName(sel.preset)}, ${(sel.end - sel.start).toFixed(2)} s` :
     sel ? `Section ${project.sections.indexOf(sel) + 1} of ${project.sections.length}, ${(sel.end - sel.start).toFixed(2)} s${sel.keep ? "" : " (cut)"}` :
-    "Nothing selected";
+    whole ? "Whole video" : "Nothing selected";
+  $("#whole").classList.toggle("on", whole);
   for (const b of document.querySelectorAll("[data-nudge], [data-do=setStart], [data-do=setEnd]")) b.disabled = !sel;
   $("#sel-start").textContent = sel ? clock(sel.start) : "";
   $("#sel-end").textContent = sel ? clock(sel.end) : "";
@@ -535,78 +692,18 @@ function renderEditor() {
   $("#effects").replaceChildren(...info.effects.map((effect) => {
     const button = document.createElement("button");
     button.textContent = effect.name;
-    button.disabled = !sel && !picked;
+    button.disabled = !target();
     button.classList.toggle("on", !!effectAt(effect.id));
     button.onclick = () => toggleEffect(effect);
     return button;
   }));
-  const names = Object.keys(project.webcams);
-  $("#webcam").replaceChildren(...(names.length ? names : ["not set"]).map((n) => new Option(n, n)));
-  $("#webcam").disabled = !names.length;
-  $("#cam-redraw").disabled = !names.length;
-  if (names.length) $("#webcam").value = (isEffect(sel) && sel.webcam) || (lastWebcam in project.webcams ? lastWebcam : names[0]);
-  showWebcam();
-}
-
-/** Outline the webcam, but only while an effect that uses it is selected. */
-function showWebcam() {
-  const needs = isEffect(sel) && info.effects.find((e) => e.id === sel.preset)?.needsWebcam;
-  const rect = needs && project.webcams[$("#webcam").value];
-  $("#cams").replaceChildren();
-  if (rect) $("#cams").append(box(rect));
-}
-function box([x, y, w, h]) {
-  const div = document.createElement("div");
-  Object.assign(div.style, { left: x * 100 + "%", top: y * 100 + "%", width: w * 100 + "%", height: h * 100 + "%" });
-  return div;
-}
-
-let stopDrawing = null;
-function drawWebcam(name, also) {
-  stopDrawing?.();
-  setPlaying(false);
-  const stage = $("#stage"), hint = $("#hint");
-  hint.textContent = `Drag a box around the webcam (${name}). Esc to cancel.`;
-  hint.hidden = false;
-  stage.classList.add("drawing");
-  $("#cams").replaceChildren();
-  let from = null, rect = null;
-  const at = (e) => {
-    const r = stage.getBoundingClientRect();
-    return [clamp((e.clientX - r.left) / r.width, 0, 1), clamp((e.clientY - r.top) / r.height, 0, 1)];
-  };
-  stage.onpointerdown = (e) => { from = at(e); stage.setPointerCapture(e.pointerId); e.preventDefault(); };
-  stage.onpointermove = (e) => {
-    if (!from) return;
-    const [x, y] = at(e);
-    rect = [Math.min(x, from[0]), Math.min(y, from[1]), Math.abs(x - from[0]), Math.abs(y - from[1])];
-    $("#cams").replaceChildren(box(rect));
-  };
-  stage.onpointerup = () => {
-    const good = rect && rect[2] > 0.02 && rect[3] > 0.02;
-    from = null;
-    if (!good) return;
-    const result = rect;
-    stopDrawing();
-    edit(() => {
-      project.webcams[name] = result;
-      lastWebcam = name;
-      if (isEffect(sel)) sel.webcam = name;
-      also?.();
-    });
-  };
-  stopDrawing = () => {
-    stage.onpointerdown = stage.onpointermove = stage.onpointerup = null;
-    stage.classList.remove("drawing");
-    hint.hidden = true;
-    stopDrawing = null;
-    showWebcam();
-  };
+  renderLayout();
 }
 
 // ---------- timeline ----------
 
-const LANE = 18; // height of the strip at the bottom of the timeline that shows effects
+const LANE = 18; // height of the strips on the timeline: scenes at the top, effects at the bottom
+const SCENE_COLORS = ["#7fb2d9", "#d9a27f", "#9bc77a", "#cf8fb8", "#c9c06b", "#8fcfc7"];
 const zoomed = $("#zoomed"), overview = $("#overview");
 let view = { from: 0, span: 30 }, dirty = true;
 let backdrop = null; // the overview's waveform, drawn once per size
@@ -662,7 +759,7 @@ function draw() {
   }
   g.font = "11px system-ui";
   for (const e of project.effects) {
-    if (e.end < view.from || e.start > view.from + view.span) continue;
+    if (isWhole(e) || e.end < view.from || e.start > view.from + view.span) continue;
     const a = px(e.start), b = Math.max(a + 3, px(e.end));
     g.fillStyle = e === sel ? "#f0b44c" : "#8c7bd6";
     g.fillRect(a, h - LANE, b - a, LANE);
@@ -672,6 +769,19 @@ function draw() {
     g.clip();
     g.fillStyle = "#111";
     g.fillText(presetName(e.preset), Math.max(a, 0) + 5, h - 5);
+    g.restore();
+  }
+  if (project.scenes.length > 1) for (const [i, s] of project.scenes.entries()) {
+    const a = px(s.start), b = px(project.scenes[i + 1]?.start ?? info.duration);
+    if (b < 0 || a > w) continue;
+    g.fillStyle = SCENE_COLORS[Object.keys(project.layouts).indexOf(s.layout) % SCENE_COLORS.length];
+    g.fillRect(a, 0, b - a - 1, LANE);
+    g.save();
+    g.beginPath();
+    g.rect(a, 0, b - a, LANE);
+    g.clip();
+    g.fillStyle = "#111";
+    g.fillText(s.layout, Math.max(a, 0) + 5, 13);
     g.restore();
   }
   if (picked) {
@@ -708,10 +818,17 @@ const zoomedTime = (e) => timeAt(e, zoomed, view.from, view.span);
 
 const inLane = (e) => e.clientY > zoomed.getBoundingClientRect().bottom - LANE;
 
+/** The scene change under the pointer, if any. */
+function sceneNear(e) {
+  if (e.clientY > zoomed.getBoundingClientRect().top + LANE) return null;
+  const t = zoomedTime(e), reach = 7 * view.span / zoomed.clientWidth;
+  return project.scenes.find((s, i) => i && Math.abs(s.start - t) < reach) ?? null;
+}
+
 function edgeNear(e) {
   const t = zoomedTime(e), reach = 7 * view.span / zoomed.clientWidth;
   let best = null;
-  for (const s of inLane(e) ? project.effects : project.sections) for (const edge of ["start", "end"]) {
+  for (const s of inLane(e) ? project.effects.filter((x) => !isWhole(x)) : project.sections) for (const edge of ["start", "end"]) {
     let d = Math.abs(s[edge] - t);
     if (d > reach) continue;
     if (s === sel) d -= reach; // when two edges touch, prefer the selected section's
@@ -724,21 +841,29 @@ let dragging = null;
 zoomed.onpointerdown = (e) => {
   if (e.button) return;
   zoomed.setPointerCapture(e.pointerId);
-  const hit = edgeNear(e);
-  if (hit) {
+  const scene = sceneNear(e), hit = edgeNear(e);
+  if (scene) {
+    setPlaying(false);
+    dragging = { scene, before: snapshot(), old: scene.start };
+  } else if (hit) {
     setPlaying(false);
     select(hit.s);
     dragging = { edge: hit.edge, before: snapshot(), old: hit.s[hit.edge] };
   } else {
     dragging = { scrub: true };
-    const t = zoomedTime(e), s = (inLane(e) ? project.effects : project.sections).find((x) => x.start <= t && t < x.end);
+    const t = zoomedTime(e), s = (inLane(e) ? project.effects.filter((x) => !isWhole(x)) : project.sections).find((x) => x.start <= t && t < x.end);
     if (s) select(s);
     seek(t);
   }
 };
 zoomed.onpointermove = (e) => {
-  if (!dragging) { zoomed.style.cursor = edgeNear(e) ? "ew-resize" : "default"; return; }
+  if (!dragging) { zoomed.style.cursor = sceneNear(e) || edgeNear(e) ? "ew-resize" : "default"; return; }
   if (dragging.scrub) return seek(zoomedTime(e));
+  if (dragging.scene) {
+    const i = project.scenes.indexOf(dragging.scene);
+    dragging.scene.start = clamp(zoomedTime(e), project.scenes[i - 1].start + MIN, (project.scenes[i + 1]?.start ?? info.duration) - MIN);
+    return seek(dragging.scene.start);
+  }
   moveEdge(sel, dragging.edge, zoomedTime(e));
   seek(sel[dragging.edge]);
   renderEditor();
@@ -746,12 +871,12 @@ zoomed.onpointermove = (e) => {
 zoomed.onpointerup = zoomed.onpointercancel = () => {
   const d = dragging;
   dragging = null;
-  if (!d || d.scrub || sel[d.edge] === d.old) return;
+  if (!d || d.scrub || (d.scene ? d.scene.start : sel[d.edge]) === d.old) return;
   tidy();
   undoStack.push(d.before);
   redoStack = [];
   changed();
-  if ($("#audition").checked) audition(d.edge);
+  if (!d.scene && $("#audition").checked) audition(d.edge);
 };
 zoomed.addEventListener("wheel", (e) => {
   e.preventDefault();
@@ -789,7 +914,7 @@ async function followJob() {
 }
 
 async function preview() {
-  const range = target();
+  const range = whole ? [now(), Math.min(now() + 20, info.duration)] : target();
   if (!range) return;
   setPlaying(false);
   const around = picked || isEffect(sel) ? 1 : 0; // show an effect with a second on each side
@@ -825,16 +950,20 @@ $("#export").onclick = () => guard(exportVideo());
 $("#status button").onclick = () => guard(api("cancel", {}));
 $("#status").onclick = (e) => { if ($("#status button").hidden) say(""); };
 $("#preview-close").onclick = closePreview;
-$("#cam-redraw").onclick = () => drawWebcam($("#webcam").value);
-$("#cam-add").onclick = () => {
-  let n = 1;
-  while (project.webcams["Webcam " + n]) n++;
-  drawWebcam("Webcam " + n);
+$("#layout").onchange = (e) => edit(() => setLayout(now(), e.target.value));
+$("#layout-new").onclick = newLayout;
+$("#layout-rename").onclick = renameLayout;
+$("#layout-delete").onclick = deleteLayout;
+$("#show-boxes").onchange = showBoxes;
+$("#aim").onchange = (e) => {
+  const box = e.target.value || null;
+  if (box) aim = box;
+  if (!isEffect(sel)) return;
+  const effect = sel, apply = () => { effect.box = box; }, layout = layoutAt(effect.start);
+  if (box && !project.layouts[layout][box]) { renderLayout(); drawBox(layout, box, apply); }
+  else edit(apply);
 };
-$("#webcam").onchange = (e) => {
-  lastWebcam = e.target.value;
-  if (isEffect(sel)) edit(() => { sel.webcam = lastWebcam; });
-};
+$("#whole").onclick = () => { const on = !whole; select(null); whole = on; renderEditor(); };
 for (const b of document.querySelectorAll("[data-do]")) b.onclick = () => actions[b.dataset.do]();
 const nudge = (edge, direction, big) => { if (sel) setEdge(edge, sel[edge] + direction * (big ? 1 : 0.1)); };
 for (const b of document.querySelectorAll("[data-nudge]")) {
@@ -893,8 +1022,7 @@ addEventListener("keydown", (e) => {
 addEventListener("click", (e) => { if (e.detail) e.target.closest("button, input[type=checkbox]")?.blur(); });
 
 function layout() {
-  const viewer = $("#viewer"), bar = $("#viewer .bar");
-  const w = viewer.clientWidth - 20, h = viewer.clientHeight - bar.offsetHeight - 28;
+  const { clientWidth: w, clientHeight: h } = $("#frame");
   const scale = Math.min(w / info.width, h / info.height);
   $("#stage").style.width = info.width * scale + "px";
   $("#stage").style.height = info.height * scale + "px";
@@ -914,7 +1042,7 @@ guard((async () => {
   layout();
   render();
   if (sel) seek(sel.start);
-  new ResizeObserver(layout).observe($("#viewer"));
+  new ResizeObserver(layout).observe($("#frame"));
   if (info.problems.length) say("Some effects didn't load:\n" + info.problems.join("\n"), { error: true });
   loop();
 })());
