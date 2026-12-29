@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>vodcut</title>
+<link rel="stylesheet" href="style.css">
+<main>
+  <section id="viewer">
+    <div id="stage">
+      <video preload="auto" playsinline></video>
+      <video preload="auto" playsinline></video>
+      <div id="cams"></div>
+      <div id="subtitle"></div>
+      <div id="hint" hidden></div>
+      <div id="preview" hidden>
+        <video controls></video>
+        <button id="preview-close">Close preview (Esc)</button>
+      </div>
+    </div>
+    <div class="bar">
+      <button id="play" title="Space">Play</button>
+      <span id="time"></span>
+      <label title="G"><input type="checkbox" id="skip" checked> Skip cuts</label>
+      <label><input type="checkbox" id="audition" checked> Play after each nudge</label>
+      <label><input type="checkbox" id="subtitles"> Burn in subtitles</label>
+      <span class="grow"></span>
+      <button id="undo" title="Ctrl+Z">Undo</button>
+      <button id="redo" title="Ctrl+Shift+Z">Redo</button>
+      <button id="export">Export</button>
+    </div>
+  </section>
+
+  <aside>
+    <div id="editor">
+      <h2 id="sel-title"></h2>
+      <div class="row">
+        <span class="name">Start</span>
+        <button data-nudge="start,-1">−</button><output id="sel-start"></output><button data-nudge="start,1">+</button>
+        <button data-do="setStart" title="I">Set to playhead</button>
+      </div>
+      <div class="row">
+        <span class="name">End</span>
+        <button data-nudge="end,-1">−</button><output id="sel-end"></output><button data-nudge="end,1">+</button>
+        <button data-do="setEnd" title="O">Set to playhead</button>
+      </div>
+      <div class="row">
+        <button data-do="split" title="S">Split</button>
+        <button data-do="merge" title="M">Merge with next</button>
+        <button data-do="toggle" title="X" id="toggle">Cut</button>
+        <button data-do="add" title="N">New here</button>
+      </div>
+      <div class="row" id="effects"></div>
+      <div class="row">
+        <button data-do="preview" title="P">Preview with effects</button>
+        <span class="name">Webcam</span>
+        <select id="webcam"></select>
+        <button id="cam-redraw">Redraw</button>
+        <button id="cam-add">Add</button>
+      </div>
+    </div>
+    <button id="transcribe">Transcribe, for subtitles and picking words</button>
+    <ol id="list" tabindex="-1"></ol>
+    <details>
+      <summary>Detection settings</summary>
+      <form id="settings">
+        <label>Speech certainty <input name="threshold" type="number" step="0.05" min="0.05" max="0.99"></label>
+        <label>Cut pauses longer than (s) <input name="min_silence" type="number" step="0.1" min="0" max="60"></label>
+        <label>Ignore sounds shorter than (s) <input name="min_speech" type="number" step="0.05" min="0" max="10"></label>
+        <label>Keep before speech (s) <input name="pad_before" type="number" step="0.05" min="0" max="10"></label>
+        <label>Keep after speech (s) <input name="pad_after" type="number" step="0.05" min="0" max="10"></label>
+        <button>Detect again</button>
+        <small>Replaces all sections. Undo brings them back.</small>
+        <button type="button" id="transcribe-again">Transcribe again</button>
+        <small>Discards your word corrections.</small>
+      </form>
+    </details>
+    <details>
+      <summary>Keys</summary>
+      <dl>
+        <dt>Space</dt><dd>play / pause</dd>
+        <dt>← →</dt><dd>1 second (Shift: 5)</dd>
+        <dt>, .</dt><dd>1 frame</dd>
+        <dt>↑ ↓</dt><dd>previous / next section</dd>
+        <dt>1 2</dt><dd>start earlier / later 0.1 s (Shift: 1 s)</dd>
+        <dt>3 4</dt><dd>end earlier / later 0.1 s (Shift: 1 s)</dd>
+        <dt>I O</dt><dd>start / end at playhead</dd>
+        <dt>S M</dt><dd>split at playhead / merge with next</dd>
+        <dt>X</dt><dd>cut or restore section, cut words, remove effect</dd>
+        <dt>N</dt><dd>new section at playhead</dd>
+        <dt>P</dt><dd>preview with effects</dd>
+        <dt>G</dt><dd>skip cuts on / off</dd>
+        <dt>Words</dt><dd>drag over them, or Shift+click, then pick an effect. Double-click to correct one.</dd>
+        <dt>Ctrl+Z</dt><dd>undo (Shift: redo)</dd>
+      </dl>
+    </details>
+  </aside>
+
+  <footer>
+    <canvas id="zoomed" title="Drag an edge to move it. Scroll to zoom, Shift+scroll to pan."></canvas>
+    <canvas id="overview" title="The whole VOD. Click to jump."></canvas>
+  </footer>
+</main>
+<div id="status" role="status" hidden><span></span><button hidden>Cancel</button></div>
+<script src="app.js"></script>
+</html>

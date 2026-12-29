@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "vodcut"
+version = "0.1.0"
+description = "Cut the dead air out of stream VODs, tweak the cuts, add preset effects"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["numpy", "onnxruntime>=1.16"]
+
+[project.optional-dependencies]
+subtitles = ["faster-whisper>=1.1"]
+test = ["pytest"]
+
+[project.scripts]
+vodcut = "vodcut.cli:main"
+
+[tool.setuptools]
+packages = ["vodcut", "vodcut.effects"]
+include-package-data = false
+
+[tool.setuptools.package-data]
+vodcut = ["web/*", "models/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
