@@ -28,14 +28,15 @@ you see the result without rendering anything.
 
 - **Fix a cut:** pick a section, then nudge its start or end with `1` `2` and `3` `4`, set it to the
   playhead with `I` and `O`, or drag its edge on the timeline. It replays the spot after each change.
-- **Something is missing:** turn off *Skip cuts*, go there, and press `N` for a new section.
+- **See only what is kept:** tick *Hide cuts* (`H`). The timeline then looks like the finished video.
+- **Something is missing:** turn off *Hide cuts* and *Skip cuts*, go there, and press `N` for a new section.
 - **Add an effect:** select a section, or drag over words in the transcript, and click a preset. The
   effect gets its own bar on the timeline, and its start and end adjust just like a section's.
   `P` renders a quick preview. *Whole video* applies an effect to everything.
 - **Layouts:** a layout says what is where in one of your stream's scenes. Draw boxes for the webcam,
   the gameplay, chat, or anything else, and effects aim at them. When the scene changes, go to that
   moment and pick or create another layout: it applies from there on, and effects use its boxes.
-- **Subtitles:** click *Transcribe*. Double-click a word to correct it. Tick *Burn in subtitles* to
+- **Subtitles:** click *Transcribe*. Double-click a word to correct it. Tick *Subtitles* to
   put them in the picture. The export also gets an `.srt` file either way.
 - **Cut by words:** select words and press `X`.
 

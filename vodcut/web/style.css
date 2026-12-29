@@ -55,6 +55,7 @@ output { min-width: 76px; text-align: center; }
 #list li:hover { background: #2a2e34; }
 #list li.sel { background: #3b3626; box-shadow: inset 3px 0 var(--accent); }
 #list li.cut { color: var(--dim); text-decoration: line-through; }
+#list.hide-cuts li.cut { display: none; }
 #list .n { color: var(--dim); min-width: 34px; }
 #list .len { min-width: 52px; text-align: right; }
 #list .fx { background: #8c7bd6; border-color: #8c7bd6; color: #111; padding: 0 6px; font-size: 12px; white-space: nowrap; }

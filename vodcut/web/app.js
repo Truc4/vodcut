@@ -651,9 +651,11 @@ function render() {
 
 /** Bring a section or effect into the timeline's view. */
 function reveal(s) {
-  if (s.start < view.from || s.end > view.from + view.span) {
-    view.span = Math.max(view.span, Math.min((s.end - s.start) * 1.2, 120));
-    view.from = Math.min((s.start + s.end - view.span) / 2, s.start - view.span * 0.05);
+  relay();
+  const start = placeOf(s.start), end = placeOf(s.end);
+  if (start < view.from || end > view.from + view.span) {
+    view.span = Math.max(view.span, Math.min((end - start) * 1.2, 120));
+    view.from = Math.min((start + end - view.span) / 2, start - view.span * 0.05);
   }
 }
 
@@ -705,8 +707,45 @@ function renderEditor() {
 const LANE = 18; // height of the strips on the timeline: scenes at the top, effects at the bottom
 const SCENE_COLORS = ["#7fb2d9", "#d9a27f", "#9bc77a", "#cf8fb8", "#c9c06b", "#8fcfc7"];
 const zoomed = $("#zoomed"), overview = $("#overview");
-let view = { from: 0, span: 30 }, dirty = true;
-let backdrop = null; // the overview's waveform, drawn once per size
+let view = { from: 0, span: 30 }, dirty = true; // in places, see below
+let backdrop = null, backdropFor = ""; // the overview's waveform, and what it was drawn for
+
+// A place is where a time sits on the timeline. Normally the two are equal. With cuts
+// hidden, only kept sections take up room, so a place is a time in the finished video.
+let compact = false, line = []; // line: { s, at } for each kept section, at being its place
+let total = 0; // length of the timeline
+function relay() {
+  const list = compact ? kept() : [];
+  total = 0;
+  line = list.map((s) => { const at = total; total += s.end - s.start; return { s, at }; });
+  if (!line.length) total = info.duration;
+}
+function lastWhere(test) { // number of the last entry of line that passes; the ones before it all do
+  let lo = 0, hi = line.length - 1;
+  while (lo < hi) { const m = (lo + hi + 1) >> 1; if (test(line[m])) lo = m; else hi = m - 1; }
+  return line[lo];
+}
+function placeOf(t) {
+  if (!line.length) return t;
+  const { s, at } = lastWhere((l) => l.s.start <= t);
+  return at + (clamp(t, s.start, s.end) - s.start); // in this order, or rounding can cross a joint
+}
+function timeOf(place) {
+  if (!line.length) return clamp(place, 0, info.duration);
+  const { s, at } = lastWhere((l) => l.at <= place);
+  return clamp(s.start + (place - at), s.start, s.end);
+}
+
+function setCompact(on) {
+  const across = (placeOf(now()) - view.from) / view.span;
+  compact = on;
+  localStorage.setItem("hideCuts", on ? "1" : "");
+  $("#hide-cuts").checked = on;
+  $("#list").classList.toggle("hide-cuts", on);
+  relay();
+  view.from = placeOf(now()) - clamp(across, 0.05, 0.95) * view.span;
+  paint();
+}
 function paint() { dirty = true; }
 
 function fit(canvas) {
@@ -721,29 +760,38 @@ function fit(canvas) {
   return [g, w, h];
 }
 
+/** The waveform of what the timeline shows in w pixels. */
 function wave(g, w, h, from, span) {
-  const step = info.peakStep;
   g.beginPath();
-  for (let x = 0; x < w; x++) {
-    const a = Math.floor((from + span * x / w) / step), b = Math.max(a + 1, Math.floor((from + span * (x + 1) / w) / step));
+  if (!line.length) wavePart(g, w, h, from, span / w, 0, w, info.duration);
+  for (const { s, at } of line) {
+    const left = (at - from) / span * w, right = left + (s.end - s.start) / span * w;
+    if (right > 0 && left < w) wavePart(g, w, h, s.start - left * span / w, span / w, Math.max(0, Math.floor(left)), Math.min(w, right), s.end);
+  }
+  g.fill();
+}
+function wavePart(g, w, h, from, perPixel, left, right, end) {
+  const step = info.peakStep;
+  for (let x = left; x < right; x++) {
+    const a = Math.floor((from + perPixel * x) / step), b = Math.max(a + 1, Math.floor(Math.min(end, from + perPixel * (x + 1)) / step));
     let top = 0;
     for (let i = Math.max(0, a); i < b && i < peaks.length; i++) if (peaks[i] > top) top = peaks[i];
     const y = Math.max(1, top / 255 * h * 0.9);
     g.rect(x, (h - y) / 2, 1, y);
   }
-  g.fill();
 }
 
 function draw() {
   dirty = false;
-  const t = now();
-  if (!dragging && playing && (t > view.from + view.span * 0.95 || t < view.from)) view.from = t - view.span * 0.1;
-  view.span = clamp(view.span, 2, info.duration);
-  view.from = clamp(view.from, 0, info.duration - view.span);
+  relay();
+  const t = now(), head = placeOf(t);
+  if (!dragging && playing && (head > view.from + view.span * 0.95 || head < view.from)) view.from = head - view.span * 0.1;
+  view.span = clamp(view.span, 2, total);
+  view.from = clamp(view.from, 0, total - view.span);
 
   let [g, w, h] = fit(zoomed);
-  const px = (time) => (time - view.from) / view.span * w;
-  const visible = project.sections.filter((s) => s.end > view.from && s.start < view.from + view.span);
+  const px = (time) => (placeOf(time) - view.from) / view.span * w;
+  const visible = project.sections.filter((s) => (s.keep || !line.length) && px(s.end) > 0 && px(s.start) < w);
   for (const s of visible) {
     g.fillStyle = s.keep ? "#58b68c55" : "#ffffff10";
     g.fillRect(px(s.start), 0, Math.max(1, px(s.end) - px(s.start)), h);
@@ -759,7 +807,7 @@ function draw() {
   }
   g.font = "11px system-ui";
   for (const e of project.effects) {
-    if (isWhole(e) || e.end < view.from || e.start > view.from + view.span) continue;
+    if (isWhole(e) || px(e.end) < 0 || px(e.start) > w || (line.length && px(e.end) === px(e.start))) continue;
     const a = px(e.start), b = Math.max(a + 3, px(e.end));
     g.fillStyle = e === sel ? "#f0b44c" : "#8c7bd6";
     g.fillRect(a, h - LANE, b - a, LANE);
@@ -793,44 +841,49 @@ function draw() {
   g.fillRect(px(t) - 1, 0, 2, h);
 
   [g, w, h] = fit(overview);
-  if (backdrop?.width !== overview.width) {
+  const wanted = overview.width + JSON.stringify(line.map((l) => [l.s.start, l.s.end]));
+  if (backdropFor !== wanted) {
+    backdropFor = wanted;
     backdrop = document.createElement("canvas");
     backdrop.width = overview.width;
     backdrop.height = overview.height;
     const b = backdrop.getContext("2d");
     b.fillStyle = "#78818b";
-    wave(b, backdrop.width, backdrop.height, 0, info.duration);
+    wave(b, backdrop.width, backdrop.height, 0, total);
   }
   g.fillStyle = "#58b68c66";
-  for (const s of project.sections) if (s.keep) g.fillRect(s.start / info.duration * w, 0, Math.max(0.5, (s.end - s.start) / info.duration * w), h);
+  for (const s of project.sections) if (s.keep) g.fillRect(placeOf(s.start) / total * w, 0, Math.max(0.5, (s.end - s.start) / total * w), h);
   g.drawImage(backdrop, 0, 0, w, h);
   g.strokeStyle = "#f0b44c";
-  g.strokeRect(view.from / info.duration * w + 0.5, 0.5, Math.max(3, view.span / info.duration * w - 1), h - 1);
+  g.strokeRect(view.from / total * w + 0.5, 0.5, Math.max(3, view.span / total * w - 1), h - 1);
   g.fillStyle = "#fff";
-  g.fillRect(t / info.duration * w - 0.5, 0, 1.5, h);
+  g.fillRect(head / total * w - 0.5, 0, 1.5, h);
 }
 
-const timeAt = (e, canvas, from, span) => {
+const placeAt = (e, canvas, from, span) => {
   const r = canvas.getBoundingClientRect();
-  return clamp(from + (e.clientX - r.left) / r.width * span, 0, info.duration);
+  return clamp(from + (e.clientX - r.left) / r.width * span, 0, total);
 };
-const zoomedTime = (e) => timeAt(e, zoomed, view.from, view.span);
+const zoomedPlace = (e) => placeAt(e, zoomed, view.from, view.span);
+const zoomedTime = (e) => timeOf(zoomedPlace(e));
 
 const inLane = (e) => e.clientY > zoomed.getBoundingClientRect().bottom - LANE;
 
 /** The scene change under the pointer, if any. */
 function sceneNear(e) {
   if (e.clientY > zoomed.getBoundingClientRect().top + LANE) return null;
-  const t = zoomedTime(e), reach = 7 * view.span / zoomed.clientWidth;
-  return project.scenes.find((s, i) => i && Math.abs(s.start - t) < reach) ?? null;
+  const place = zoomedPlace(e), reach = 7 * view.span / zoomed.clientWidth;
+  return project.scenes.find((s, i) => i && Math.abs(placeOf(s.start) - place) < reach) ?? null;
 }
 
 function edgeNear(e) {
-  const t = zoomedTime(e), reach = 7 * view.span / zoomed.clientWidth;
+  const place = zoomedPlace(e), reach = 7 * view.span / zoomed.clientWidth;
   let best = null;
-  for (const s of inLane(e) ? project.effects.filter((x) => !isWhole(x)) : project.sections) for (const edge of ["start", "end"]) {
-    let d = Math.abs(s[edge] - t);
+  for (const s of inLane(e) ? project.effects.filter((x) => !isWhole(x)) : line.length ? kept() : project.sections) for (const edge of ["start", "end"]) {
+    const off = placeOf(s[edge]) - place;
+    let d = Math.abs(off);
     if (d > reach) continue;
+    if (edge === "start" ? off > 0 : off < 0) d += reach / 2; // where two sections touch, take the one pointed at
     if (s === sel) d -= reach; // when two edges touch, prefer the selected section's
     if (!best || d < best.d) best = { s, edge, d };
   }
@@ -848,7 +901,7 @@ zoomed.onpointerdown = (e) => {
   } else if (hit) {
     setPlaying(false);
     select(hit.s);
-    dragging = { edge: hit.edge, before: snapshot(), old: hit.s[hit.edge] };
+    dragging = { edge: hit.edge, before: snapshot(), old: hit.s[hit.edge], from: zoomedPlace(e) };
   } else {
     dragging = { scrub: true };
     const t = zoomedTime(e), s = (inLane(e) ? project.effects.filter((x) => !isWhole(x)) : project.sections).find((x) => x.start <= t && t < x.end);
@@ -864,7 +917,8 @@ zoomed.onpointermove = (e) => {
     dragging.scene.start = clamp(zoomedTime(e), project.scenes[i - 1].start + MIN, (project.scenes[i + 1]?.start ?? info.duration) - MIN);
     return seek(dragging.scene.start);
   }
-  moveEdge(sel, dragging.edge, zoomedTime(e));
+  // Moving a section's edge moves everything after it when cuts are hidden, so go by distance dragged.
+  moveEdge(sel, dragging.edge, isEffect(sel) ? zoomedTime(e) : dragging.old + zoomedPlace(e) - dragging.from);
   seek(sel[dragging.edge]);
   renderEditor();
 };
@@ -883,21 +937,20 @@ zoomed.addEventListener("wheel", (e) => {
   if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
     view.from += (e.deltaX || e.deltaY) / 1000 * view.span;
   } else {
-    const t = zoomedTime(e), k = Math.exp(clamp(e.deltaY, -200, 200) * 0.002);
-    const span = clamp(view.span * k, 2, info.duration);
-    view.from = t - (t - view.from) * span / view.span;
+    const place = zoomedPlace(e), k = Math.exp(clamp(e.deltaY, -200, 200) * 0.002);
+    const span = clamp(view.span * k, 2, total);
+    view.from = place - (place - view.from) * span / view.span;
     view.span = span;
   }
   paint();
 }, { passive: false });
 
-const center = (t) => { view.from = t - view.span / 2; };
 overview.onpointerdown = overview.onpointermove = (e) => {
   if (!(e.buttons & 1)) return;
   overview.setPointerCapture(e.pointerId);
-  const t = timeAt(e, overview, 0, info.duration);
-  center(t);
-  seek(t);
+  const place = placeAt(e, overview, 0, total);
+  view.from = place - view.span / 2;
+  seek(timeOf(place));
 };
 
 // ---------- rendering ----------
@@ -963,6 +1016,7 @@ $("#aim").onchange = (e) => {
   if (box && !project.layouts[layout][box]) { renderLayout(); drawBox(layout, box, apply); }
   else edit(apply);
 };
+$("#hide-cuts").onchange = (e) => setCompact(e.target.checked);
 $("#whole").onclick = () => { const on = !whole; select(null); whole = on; renderEditor(); };
 for (const b of document.querySelectorAll("[data-do]")) b.onclick = () => actions[b.dataset.do]();
 const nudge = (edge, direction, big) => { if (sel) setEdge(edge, sel[edge] + direction * (big ? 1 : 0.1)); };
@@ -981,7 +1035,8 @@ $("#settings").onsubmit = (e) => {
 
 function step(direction) {
   const t = sel ? sel.start : now();
-  const list = direction > 0 ? project.sections : [...project.sections].reverse();
+  const shown = compact ? kept() : project.sections;
+  const list = direction > 0 ? shown : [...shown].reverse();
   const next = list.find((s) => (s.start - t) * direction > 0);
   if (next) { select(next); reveal(next); seek(next.start); }
 }
@@ -1013,7 +1068,7 @@ addEventListener("keydown", (e) => {
     return key === "y" || e.shiftKey ? timeTravel(redoStack, undoStack) : timeTravel(undoStack, redoStack);
   }
   const key = e.key.toLowerCase();
-  const run = keys[e.code] ?? (key === "g" ? () => $("#skip").click() : actions[letters[key]]);
+  const run = keys[e.code] ?? (key === "g" ? () => $("#skip").click() : key === "h" ? () => setCompact(!compact) : actions[letters[key]]);
   if (!run) return;
   e.preventDefault();
   run(e);
@@ -1042,6 +1097,7 @@ guard((async () => {
   layout();
   render();
   if (sel) seek(sel.start);
+  setCompact(!!localStorage.getItem("hideCuts"));
   new ResizeObserver(layout).observe($("#frame"));
   if (info.problems.length) say("Some effects didn't load:\n" + info.problems.join("\n"), { error: true });
   loop();

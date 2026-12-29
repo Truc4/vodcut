@@ -34,8 +34,9 @@
       <button id="play" title="Space">Play</button>
       <span id="time"></span>
       <label title="G"><input type="checkbox" id="skip" checked> Skip cuts</label>
-      <label><input type="checkbox" id="audition" checked> Play after each nudge</label>
-      <label><input type="checkbox" id="subtitles"> Burn in subtitles</label>
+      <label title="Show only what is kept, as in the finished video (H)"><input type="checkbox" id="hide-cuts"> Hide cuts</label>
+      <label title="Play the spot again after changing a start or end"><input type="checkbox" id="audition" checked> Replay edits</label>
+      <label title="Put subtitles in the exported picture"><input type="checkbox" id="subtitles"> Subtitles</label>
       <span class="grow"></span>
       <button id="undo" title="Ctrl+Z">Undo</button>
       <button id="redo" title="Ctrl+Shift+Z">Redo</button>
@@ -100,6 +101,7 @@
         <dt>N</dt><dd>new section at playhead</dd>
         <dt>P</dt><dd>preview with effects</dd>
         <dt>G</dt><dd>skip cuts on / off</dd>
+        <dt>H</dt><dd>hide cuts in the timeline and list</dd>
         <dt>Words</dt><dd>drag over them, or Shift+click, then pick an effect. Double-click to correct one.</dd>
         <dt>Ctrl+Z</dt><dd>undo (Shift: redo)</dd>
       </dl>
@@ -108,7 +110,7 @@
 
   <footer>
     <canvas id="zoomed" title="Drag an edge to move it, scene changes at the top and effects at the bottom. Scroll to zoom, Shift+scroll to pan."></canvas>
-    <canvas id="overview" title="The whole VOD. Click to jump."></canvas>
+    <canvas id="overview" title="Everything at a glance. Click to jump."></canvas>
   </footer>
 </main>
 <div id="status" role="status" hidden><span></span><button hidden>Cancel</button></div>
